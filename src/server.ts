@@ -1,41 +1,48 @@
+import express from "express";
+import cors from "cors";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import z from "zod";
+import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import { randomUUID } from "node:crypto";
 
-const server = new McpServer({
-  name: "Hello World MCP Server",
-  description: 'A simple MCP server that responds with "Hello, World!"',
-  version: "1.0.0",
-});
+const server = express();
+server.use(express.json);
+server.use(cors());
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+const mcp = new McpServer({ name: "first-mcp", version: "1.0" });
 
-server.registerTool(
-  "calculate_bmi",
-  {
-    title: "Calculate BMI",
-    description: "Calculate Body Mass Index (BMI) from weight and height.",
-    inputSchema: z.object({
-      weight: z.number().positive().describe("Weight in kilograms"),
-      height: z.number().positive().describe("Height in meters"),
-    }),
-  },
-  async ({ weight, height }) => {
-    // proteção extra (além do zod)
-    if (height <= 0) {
-      return {
-        isError: true,
-        content: [{ type: "text", text: "Height must be > 0." }],
-      };
+const transports: Record<string, StreamableHTTPServerTransport> = {};
+
+server.get("/mcp", async (req, res) => {
+  try {
+    if (req.method === "POST" && isInitializeRequest(req.body)) {
+      sessionIdGenerator: () => randomUUID();
     }
 
-    const bmi = weight / (height * height);
+    const transport = new StreamableHTTPServerTransport();
 
-    return {
-      content: [{ type: "text", text: `BMI: ${bmi.toFixed(2)}` }],
+    await mcp.connect(transport);
+
+    await transport.handleRequest(req, res, req.body);
+
+    const sessionId = transport.sessionId;
+
+    if (!sessionId) {
+      throw new Error("transport session not set yet");
+    }
+
+    transport.onclose = () => {
+      delete transports[sessionId];
     };
-  },
-);
 
-await server.connect(transport);
+    if (sessionId) transports[sessionId] = transport;
+
+    return;
+  } catch (e: any) {
+    console.log(e.message);
+  }
+});
+
+server.listen(3333, () => {
+  console.log("Server is running");
+});

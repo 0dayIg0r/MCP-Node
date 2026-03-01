@@ -1,0 +1,43 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import z from "zod";
+
+export const createMCPServer = () => {
+  const server = new McpServer({
+    name: "Hello World MCP Server",
+    description: 'A simple MCP server that responds with "Hello, World!"',
+    version: "1.0.0",
+  });
+
+  server.registerTool(
+  "calculate_bmi",
+  {
+    title: "Calculate BMI",
+    description: "Calculate Body Mass Index (BMI) from weight and height.",
+    inputSchema: z.object({
+      weight: z.number().positive().describe("Weight in kilograms"),
+      height: z.number().positive().describe("Height in meters"),
+    }),
+  },
+  async ({ weight, height }) => {
+   
+    if (height <= 0) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Height must be > 0." }],
+      };
+    }
+
+    const bmi = weight / (height * height);
+
+    return {
+      content: [{ type: "text", text: `BMI: ${bmi.toFixed(2)}` }],
+    };
+  },
+);
+
+};
+
+
+
+
+
