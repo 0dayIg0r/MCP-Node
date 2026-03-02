@@ -1,48 +1,98 @@
 import express from "express";
 import cors from "cors";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { randomUUID } from "node:crypto";
 
-const server = express();
-server.use(express.json);
-server.use(cors());
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import z from "zod";
+const app = express();
 
-const mcp = new McpServer({ name: "first-mcp", version: "1.0" });
+app.use(express.json());
+
+app.use(
+  cors({
+    origin: true,
+    credentials: true,
+    exposedHeaders: ["Mcp-Session-Id"],
+    allowedHeaders: ["Content-Type", "Mcp-Session-Id"],
+    methods: ["GET", "POST", "OPTIONS"],
+  })
+);
+
+app.options("/mcp", cors());
 
 const transports: Record<string, StreamableHTTPServerTransport> = {};
 
-server.get("/mcp", async (req, res) => {
+function createMCPServer(): McpServer {
+  const mcp = new McpServer({ name: "first-mcp", version: "1.0" });
+
+  mcp.registerTool(
+    "calculate_bmi",
+    {
+      title: "Calculate BMI",
+      description: "Calcula IMC a partir de peso (kg) e altura (m).",
+      inputSchema: z.object({
+        weight: z.number().positive(),
+        height: z.number().positive(),
+      }),
+    },
+    async ({ weight, height }) => {
+      const bmi = weight / (height * height);
+      return {
+        content: [{ type: "text", text: `BMI: ${bmi.toFixed(2)}` }],
+      };
+    }
+  );
+
+  return mcp;
+}
+const mcp = createMCPServer();
+
+app.all("/mcp", async (req, res) => {
   try {
-    if (req.method === "POST" && isInitializeRequest(req.body)) {
-      sessionIdGenerator: () => randomUUID();
+    if (req.method === "OPTIONS") {
+      res.sendStatus(204);
+      return;
     }
 
-    const transport = new StreamableHTTPServerTransport();
+    const body = req.body;
 
-    await mcp.connect(transport);
+    if (req.method === "POST" && isInitializeRequest(body)) {
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => randomUUID(),
+      });
 
-    await transport.handleRequest(req, res, req.body);
+      await mcp.connect(transport);
+      await transport.handleRequest(req, res, body);
 
-    const sessionId = transport.sessionId;
+      const sessionId = transport.sessionId;
+      if (!sessionId) throw new Error("transport session not set yet");
 
+      transports[sessionId] = transport;
+      transport.onclose = () => delete transports[sessionId];
+
+      console.log("MCP session created:", sessionId);
+      return;
+    }
+
+    const sessionId = String(req.header("Mcp-Session-Id") ?? "");
     if (!sessionId) {
-      throw new Error("transport session not set yet");
+      res.status(400).send("Missing Mcp-Session-Id header");
+      return;
     }
 
-    transport.onclose = () => {
-      delete transports[sessionId];
-    };
+    const transport = transports[sessionId];
+    if (!transport) {
+      res.status(400).send("Invalid/unknown session");
+      return;
+    }
 
-    if (sessionId) transports[sessionId] = transport;
-
-    return;
+    await transport.handleRequest(req, res, body);
   } catch (e: any) {
-    console.log(e.message);
+    console.error(e);
+    if (!res.headersSent) res.status(500).send(e?.message ?? "Internal error");
   }
 });
 
-server.listen(3333, () => {
-  console.log("Server is running");
-});
+app.listen(3333, () => console.log("Server is running on :3333"));
